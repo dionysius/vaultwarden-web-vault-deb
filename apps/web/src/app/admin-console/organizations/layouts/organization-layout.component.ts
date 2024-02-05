@@ -219,6 +219,7 @@ export class OrganizationLayoutComponent {
   }
 
   canShowBillingTab(organization: Organization): boolean {
+    return false; // disable billing tab in Vaultwarden
     return canAccessBillingTab(organization);
   }
 
