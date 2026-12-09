@@ -64,10 +64,7 @@ export class ChangeKdfComponent implements OnInit {
   protected readonly kdfOptions = toSignal(
     this.sdkService.client$.pipe(
       map((client) => {
-        const cipherSuite = client.crypto_cipher_suite();
-        return ALL_KDF_OPTIONS.filter((option) =>
-          cipherSuite.is_kdf_compliant(defaultKdfConfig(option.value).toSdkConfig()),
-        );
+        return ALL_KDF_OPTIONS; // allow Argon2id in Vaultwarden
       }),
     ),
     { initialValue: [] as KdfOption[] },
