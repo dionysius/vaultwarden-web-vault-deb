@@ -760,6 +760,7 @@ describe("adaptInvoicePreviewToCart", () => {
       const storageDiscount = { ...lineDiscount, label: "STORAGE" };
       const smSeatDiscount = { ...lineDiscount, label: "SM-SEATS" };
       const serviceAccountDiscount = { ...lineDiscount, label: "SM-SA" };
+      const pcSeatDiscount = { ...lineDiscount, label: "PC-SEATS" };
       const preview = basePreview({
         passwordManager: {
           seats: { reference: "pm-seat", quantity: 5, cost: 50, discounts: [seatDiscount] },
@@ -779,6 +780,9 @@ describe("adaptInvoicePreviewToCart", () => {
             discounts: [serviceAccountDiscount],
           },
         },
+        privilegedControls: {
+          seats: { reference: "pam-seat", quantity: 4, cost: 20, discounts: [pcSeatDiscount] },
+        },
         discounts: [cartLevel],
       });
 
@@ -794,11 +798,13 @@ describe("adaptInvoicePreviewToCart", () => {
         storageDiscount,
         smSeatDiscount,
         serviceAccountDiscount,
+        pcSeatDiscount,
       ]);
       expect(cart.passwordManager.seats.discounts).toBeUndefined();
       expect(cart.passwordManager.additionalStorage.discounts).toBeUndefined();
       expect(cart.secretsManager.seats.discounts).toBeUndefined();
       expect(cart.secretsManager.additionalServiceAccounts.discounts).toBeUndefined();
+      expect(cart.privilegedControls!.seats!.discounts).toBeUndefined();
     });
 
     it("leaves per-line discounts on the line during an organization plan change", () => {
@@ -811,6 +817,23 @@ describe("adaptInvoicePreviewToCart", () => {
       const cart = adaptInvoicePreviewToCart(
         preview,
         InvoicePreviewFlowContext.OrganizationPlanChange,
+        logService,
+      );
+
+      expect(cart.passwordManager.seats.discounts).toEqual([lineDiscount]);
+      expect(cart.discounts).toBeUndefined();
+    });
+
+    it("leaves per-line discounts on the line when restarting a subscription", () => {
+      const preview = basePreview({
+        passwordManager: {
+          seats: { reference: "pm-seat", quantity: 5, cost: 50, discounts: [lineDiscount] },
+        },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.RestartSubscription,
         logService,
       );
 
@@ -1045,6 +1068,352 @@ describe("adaptInvoicePreviewToCart", () => {
 
       expect(cart.passwordManager.seats.translationKey).toBe("familiesMembership");
       expect(cart.passwordManager.seats.translationParams).toBeUndefined();
+    });
+  });
+
+  describe("proration note", () => {
+    const proration = (credit: number, charge: number) => ({
+      reference: "pm-seat" as const,
+      credit,
+      charge,
+      tax: 0,
+      total: charge - credit,
+      months: 1,
+    });
+
+    const previewWith = (prorations: ReturnType<typeof proration>[]) =>
+      basePreview({
+        passwordManager: {
+          seats: { reference: "pm-seat", quantity: 5, cost: 50 },
+          prorations,
+        },
+        planTier: "enterprise",
+      });
+
+    it.each([
+      [InvoicePreviewFlowContext.OrganizationPlanChange, proration(7, 13.99)],
+      [InvoicePreviewFlowContext.PremiumOrgUpgrade, proration(7, 13.99)],
+      [InvoicePreviewFlowContext.OrganizationPlanChange, proration(7, 0)],
+      [InvoicePreviewFlowContext.PremiumOrgUpgrade, proration(0, 13.99)],
+    ])("should show the note for %s with a charged or credited proration", (flow, item) => {
+      const cart = adaptInvoicePreviewToCart(previewWith([item]), flow, logService);
+
+      expect(cart.showProrationNote).toBe(true);
+    });
+
+    it.each([
+      InvoicePreviewFlowContext.OrganizationPlanChange,
+      InvoicePreviewFlowContext.PremiumOrgUpgrade,
+    ])("should not show the note for %s when every proration is zero", (flow) => {
+      const cart = adaptInvoicePreviewToCart(previewWith([proration(0, 0)]), flow, logService);
+
+      expect(cart.showProrationNote).toBeUndefined();
+    });
+
+    it.each([
+      InvoicePreviewFlowContext.OrganizationPlanChange,
+      InvoicePreviewFlowContext.PremiumOrgUpgrade,
+    ])("should not show the note for %s when the preview has no prorations", (flow) => {
+      const cart = adaptInvoicePreviewToCart(basePreview(), flow, logService);
+
+      expect(cart.showProrationNote).toBeUndefined();
+    });
+
+    it.each([
+      InvoicePreviewFlowContext.OrganizationCheckout,
+      InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+      InvoicePreviewFlowContext.PersonalCheckout,
+      InvoicePreviewFlowContext.PremiumSubscriptionPage,
+      InvoicePreviewFlowContext.RestartSubscription,
+    ])("should not show the note for %s even with real prorations", (flow) => {
+      const cart = adaptInvoicePreviewToCart(previewWith([proration(7, 13.99)]), flow, logService);
+
+      expect(cart.showProrationNote).toBeUndefined();
+    });
+
+    it("should show the note when only a secrets manager proration has an amount", () => {
+      const preview = basePreview({
+        passwordManager: {
+          seats: { reference: "pm-seat", quantity: 5, cost: 50 },
+          prorations: [proration(0, 0)],
+        },
+        secretsManager: {
+          seats: { reference: "sm-seat", quantity: 3, cost: 30 },
+          prorations: [{ ...proration(4, 0), reference: "sm-seat" as const }],
+        },
+        planTier: "enterprise",
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationPlanChange,
+        logService,
+      );
+
+      expect(cart.showProrationNote).toBe(true);
+    });
+
+    it("should show the note when only a privileged controls proration has an amount", () => {
+      const preview = basePreview({
+        passwordManager: {
+          seats: { reference: "pm-seat", quantity: 5, cost: 50 },
+          prorations: [proration(0, 0)],
+        },
+        privilegedControls: {
+          seats: { reference: "pam-seat", quantity: 4, cost: 20 },
+          prorations: [{ ...proration(4, 0), reference: "pam-seat" as const }],
+        },
+        planTier: "enterprise",
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationPlanChange,
+        logService,
+      );
+
+      expect(cart.showProrationNote).toBe(true);
+    });
+  });
+
+  describe("privileged controls", () => {
+    const pcSeats = { reference: "pam-seat" as const, quantity: 4, cost: 20 };
+
+    it("should leave a password-manager-only cart unchanged when the section is absent", () => {
+      const cart = adaptInvoicePreviewToCart(
+        basePreview(),
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart).toEqual({
+        passwordManager: {
+          seats: { translationKey: "membersLower", quantity: 5, cost: 50 },
+        },
+        cadence: "monthly",
+        estimatedTax: 9.6,
+        total: 259.6,
+        amountDue: 259.6,
+      });
+    });
+
+    it("should render the seat line on the subscription page", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        privilegedControls: { seats: pcSeats },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart.privilegedControls).toEqual({
+        seats: { translationKey: "membersLower", quantity: 4, cost: 20 },
+      });
+      expect(cart.hidePricingTerm).toBeUndefined();
+    });
+
+    it("should render a proration-only section as a charge line on the subscription page", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        privilegedControls: {
+          prorations: [
+            { reference: "pam-seat", credit: 3, charge: 12.5, tax: 0, total: 9.5, months: 6 },
+          ],
+        },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart.privilegedControls!.seats).toBeUndefined();
+      expect(cart.privilegedControls!.prorationCharges).toEqual([
+        {
+          translationKey: "privilegedControlsProratedCharge",
+          quantity: 1,
+          cost: 12.5,
+          hideBreakdown: true,
+        },
+      ]);
+      expect(cart.credit).toEqual({ translationKey: "appliedProrationCredits", value: 3 });
+      expect(cart.hidePricingTerm).toBeUndefined();
+    });
+
+    it("should keep the term when privileged controls carries the only recurring line", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        passwordManager: {
+          prorations: [
+            { reference: "pm-seat", credit: 0, charge: 50, tax: 0, total: 50, months: 6 },
+          ],
+        },
+        privilegedControls: { seats: pcSeats },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart.hidePricingTerm).toBeUndefined();
+    });
+
+    it("should omit a credit-only section and fold its credit into the credit row", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        privilegedControls: {
+          prorations: [
+            { reference: "pam-seat", credit: 4.25, charge: 0, tax: 0, total: -4.25, months: 6 },
+          ],
+        },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart.privilegedControls).toBeUndefined();
+      expect(cart.credit).toEqual({ translationKey: "appliedProrationCredits", value: 4.25 });
+    });
+
+    it("should sum password manager, secrets manager, and privileged controls credits in integer cents", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        passwordManager: {
+          seats: { reference: "pm-seat", quantity: 5, cost: 50 },
+          prorations: [{ credit: 0.1, charge: 0, tax: 0, total: -0.1, months: 6 }],
+        },
+        secretsManager: {
+          prorations: [{ credit: 0.2, charge: 0, tax: 0, total: -0.2, months: 6 }],
+        },
+        privilegedControls: {
+          prorations: [{ credit: 0.7, charge: 0, tax: 0, total: -0.7, months: 6 }],
+        },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart.credit).toEqual({ translationKey: "appliedProrationCredits", value: 1 });
+    });
+
+    it("should keep a seat discount on the line on the subscription page", () => {
+      const discount = { type: DiscountTypes.AmountOff, value: 8, amount: 8, label: "PAM" };
+      const preview = basePreview({
+        planTier: "enterprise",
+        privilegedControls: { seats: { ...pcSeats, discounts: [discount] } },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      expect(cart.privilegedControls!.seats!.discounts).toEqual([discount]);
+      expect(cart.discounts).toBeUndefined();
+    });
+
+    it("should hide the term and use the plan price label during a plan change with prorations", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        privilegedControls: {
+          seats: pcSeats,
+          prorations: [
+            { reference: "pam-seat", credit: 0, charge: 12.5, tax: 0, total: 12.5, months: 6 },
+          ],
+        },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationPlanChange,
+        logService,
+      );
+
+      expect(cart.privilegedControls!.seats!.translationKey).toBe("privilegedControlsPlanPrice");
+      expect(cart.hidePricingTerm).toBe(true);
+    });
+
+    it("should derive a seat line from a charged proration on a seat-line placement", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        privilegedControls: {
+          prorations: [
+            { reference: "pam-seat", credit: 0, charge: 12.5, tax: 0, total: 12.5, months: 6 },
+          ],
+        },
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationCheckout,
+        logService,
+      );
+
+      expect(cart.privilegedControls).toEqual({
+        seats: {
+          translationKey: "privilegedControlsPlanPrice",
+          quantity: 1,
+          cost: 12.5,
+          hideBreakdown: true,
+        },
+      });
+    });
+
+    it("should reconcile the rendered lines with the server total", () => {
+      const preview = basePreview({
+        planTier: "enterprise",
+        passwordManager: { seats: { reference: "pm-seat", quantity: 5, cost: 72 } },
+        privilegedControls: {
+          seats: {
+            ...pcSeats,
+            discounts: [{ type: DiscountTypes.AmountOff, value: 8, amount: 8, label: "PAM" }],
+          },
+          prorations: [
+            { reference: "pam-seat", credit: 3, charge: 12.5, tax: 0, total: 9.5, months: 6 },
+          ],
+        },
+        estimatedTax: 10,
+        total: 451.5,
+        amountDue: 451.5,
+      });
+
+      const cart = adaptInvoicePreviewToCart(
+        preview,
+        InvoicePreviewFlowContext.OrganizationSubscriptionPage,
+        logService,
+      );
+
+      const cents = (amount: number) => Math.round(amount * 100);
+      const seatLines = [cart.passwordManager.seats, cart.privilegedControls!.seats];
+      const lineTotal = seatLines.reduce(
+        (sum, item) => sum + cents(item!.quantity * item!.cost),
+        0,
+      );
+      const charges = [
+        ...(cart.passwordManager.prorationCharges ?? []),
+        ...(cart.privilegedControls!.prorationCharges ?? []),
+      ].reduce((sum, item) => sum + cents(item.cost), 0);
+      const lineDiscounts = seatLines
+        .flatMap((item) => item!.discounts ?? [])
+        .reduce((sum, discount) => sum + cents(discount.amount!), 0);
+
+      expect(
+        lineTotal + charges - lineDiscounts - cents(cart.credit!.value) + cents(cart.estimatedTax),
+      ).toBe(cents(preview.total));
+      expect(cart.total).toBe(preview.total);
     });
   });
 
